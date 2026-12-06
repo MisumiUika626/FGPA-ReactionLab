@@ -15,7 +15,7 @@ module tb_reaction_peripheral;
     wire        start_pulse, stop_pulse, clear_pulse;
     wire [20:0] display_segments;
 
-    reg  [2:0]  test_state    = 3'b000;   // 本阶段先手动置常量，后面接 core 再改
+    reg  [2:0]  test_state    = 3'b000;
     reg  [9:0]  reaction_time = 10'd0;
     reg         save_pulse    = 1'b0;
 
@@ -54,50 +54,76 @@ module tb_reaction_peripheral;
         if (clear_pulse) n_clear = n_clear + 1;
     end
 
+    // ------------------- 按键动作 -------------------
+    task press_start; begin key_start = 1'b1; #30000; key_start = 1'b0; #20000; end endtask
+    task press_stop;  begin key_stop  = 1'b1; #30000; key_stop  = 1'b0; #20000; end endtask
+    task press_clear; begin key_clear = 1'b1; #30000; key_clear = 1'b0; #20000; end endtask
+    task press_mode;  begin key_mode  = 1'b1; #30000; key_mode  = 1'b0; #20000; end endtask
+
     task check(input integer got, input integer expect, input [255:0] name);
         begin
-            if (got == expect)
-                $display("  PASS  %0s : 脉冲 %0d 次", name, got);
+            if (got === expect)
+                $display("  PASS  %0s (act=%0d)", name, got);
             else
-                $display("  FAIL  %0s : 期望 %0d 次，实际 %0d 次", name, expect, got);
+                $display("  FAIL  %0s (expect=%0d act=%0d)", name, expect, got);
+        end
+    endtask
+
+    task show_mode(input [255:0] tag);
+        begin
+            $display("  [mode] after %0s -> %0d (0=TEST 1=HISTORY 2=MIN 3=MAX)", tag, dut.mode);
         end
     endtask
 
     initial begin
-        $display("========== 按键模块测试开始 ==========");
+        $display("========== peripheral test start ==========");
         rst_n = 1'b0;
         #200;
         rst_n = 1'b1;
         #20;
 
-        // 用例 1：短按 Start 30 us
-        key_start = 1'b1; #30000; key_start = 1'b0; #20000;
-        check(n_start, 1, "短按 Start");
+        // ---------- 第一部分：TEST 模式下的按键 ----------
+        press_start;  check(n_start, 1, "tap Start");
+        press_start;  check(n_start, 2, "tap Start again");
 
-        // 用例 2：松开再按一次
-        key_start = 1'b1; #30000; key_start = 1'b0; #20000;
-        check(n_start, 2, "释放后再按 Start");
-
-        // 用例 3：长按 Start 200 us，不能重复触发
         key_start = 1'b1; #200000; key_start = 1'b0; #20000;
-        check(n_start, 3, "长按 Start 不重复");
+        check(n_start, 3, "long press Start no repeat");
 
-        // 用例 4：轻点 Stop 4 us，应当立刻出脉冲
         key_stop = 1'b1; #4000; key_stop = 1'b0; #20000;
-        check(n_stop, 1, "轻点 Stop");
+        check(n_stop, 1, "tap Stop");
 
-        // 用例 5：长按 Stop，不能重复触发
         key_stop = 1'b1; #200000; key_stop = 1'b0; #20000;
-        check(n_stop, 2, "长按 Stop 不重复");
+        check(n_stop, 2, "long press Stop no repeat");
 
-        // 用例 6：Clear
-        key_clear = 1'b1; #30000; key_clear = 1'b0; #20000;
-        check(n_clear, 1, "Clear");
+        press_clear; check(n_clear, 1, "Clear");
 
-        if (!err_width) $display("  PASS  所有脉冲均为单个时钟周期宽");
-        else            $display("  FAIL  存在超过一个时钟周期的脉冲");
+        // ---------- 第二部分：模式切换 ----------
+        press_mode;  show_mode("Mode x1");
+        press_start; check(n_start, 3, "Start in HISTORY sends nothing");
 
-        $display("========== 测试结束 ==========");
+        press_mode; press_mode; press_mode;
+        show_mode("Mode x4 total");
+        press_start; check(n_start, 4, "Start back in TEST works");
+
+        // ---------- 第三部分：Clear 优先于 Mode ----------
+        press_mode;  show_mode("Mode x1 (HISTORY)");
+        press_clear; check(n_clear, 2, "Clear in HISTORY");
+        show_mode("after Clear");
+        press_start; check(n_start, 5, "Start after Clear works");
+
+        // ---------- 第四部分：测试进行中不许切模式 ----------
+        test_state = 3'b001;
+        #1000;
+        press_mode;
+        show_mode("Mode during WAIT (should stay 0)");
+        test_state = 3'b000;
+        #1000;
+        press_start; check(n_start, 6, "Start after WAIT ends");
+
+        if (!err_width) $display("  PASS  all pulses are 1 clock wide");
+        else            $display("  FAIL  some pulse wider than 1 clock");
+
+        $display("========== peripheral test end ==========");
         #2000;
         $finish;
     end
