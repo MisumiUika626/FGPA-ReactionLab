@@ -1,12 +1,12 @@
 // reaction_peripheral.v
 // B 负责模块：按键处理、模式切换、历史与统计、显示驱动
-// 当前版本：第 2 步——按键事件 + 四模式状态机与门控
+// 当前版本：第 3、4 步——历史记录 + 最值统计 + 段码显示
 
 module reaction_peripheral #(
     parameter CLK_FREQ = 50_000_000
 )(
     input  wire        clk,
-    input  wire        rst_n,
+    input  wire        rst_n,          // 同步低有效
     input  wire        key_start,      // 高电平表示按下
     input  wire        key_stop,
     input  wire        key_clear,
@@ -15,8 +15,8 @@ module reaction_peripheral #(
     output wire        stop_pulse,
     output wire        clear_pulse,
     input  wire [2:0]  test_state,     // core 状态
-    input  wire [9:0]  reaction_time,  // 待第 4 步使用
-    input  wire        save_pulse,     // 待第 3 步使用
+    input  wire [9:0]  reaction_time,  // 当前/最终成绩
+    input  wire        save_pulse,     // 有效成绩保存事件
     output wire [20:0] display_segments
 );
 
@@ -31,10 +31,39 @@ module reaction_peripheral #(
                      M_MIN  = 2'd2,
                      M_MAX  = 2'd3;
 
-    // core 状态编码（与接口规范一致）
+    // core 状态编码
     localparam [2:0] S_IDLE = 3'b000,
                      S_WAIT = 3'b001,
-                     S_TIME = 3'b010;
+                     S_TIME = 3'b010,
+                     S_RSLT = 3'b011,
+                     S_FOUL = 3'b100,
+                     S_TMO  = 3'b101;
+
+    // 段码常量（每段 {a,b,c,d,e,f,g}，段线高有效）
+    localparam [6:0] SEG_BLANK = 7'b0000000;  // 全灭
+    localparam [6:0] SEG_DASH  = 7'b0000001;  // 只要 g，一根横线
+    localparam [6:0] SEG_E     = 7'b1001111;
+    localparam [6:0] SEG_R     = 7'b0000101;  // 近似的小写 r
+
+    // 单个数字的段码译码
+    function [6:0] seg7;
+        input [3:0] d;
+        begin
+            case (d)
+                4'd0: seg7 = 7'b1111110;
+                4'd1: seg7 = 7'b0110000;
+                4'd2: seg7 = 7'b1101101;
+                4'd3: seg7 = 7'b1111001;
+                4'd4: seg7 = 7'b0110011;
+                4'd5: seg7 = 7'b1011011;
+                4'd6: seg7 = 7'b1011111;
+                4'd7: seg7 = 7'b1110000;
+                4'd8: seg7 = 7'b1111111;
+                4'd9: seg7 = 7'b1111011;
+                default: seg7 = SEG_BLANK;
+            endcase
+        end
+    endfunction
 
     // ------------------------------------------------------------------
     // 1 ms 节拍
@@ -42,7 +71,7 @@ module reaction_peripheral #(
     reg  [15:0] tick_cnt;
     wire        tick = (tick_cnt == TICK_DIV - 1);
 
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n)      tick_cnt <= 16'd0;
         else if (tick)   tick_cnt <= 16'd0;
         else             tick_cnt <= tick_cnt + 1'b1;
@@ -53,7 +82,7 @@ module reaction_peripheral #(
     // ------------------------------------------------------------------
     reg [3:0] key_s1, key_s2;
 
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             key_s1 <= 4'd0;
             key_s2 <= 4'd0;
@@ -63,7 +92,6 @@ module reaction_peripheral #(
         end
     end
 
-    // 同步后按位取名字，顺序与上面的拼接一致
     wire k_start = key_s2[0];
     wire k_stop  = key_s2[1];
     wire k_clear = key_s2[2];
@@ -76,7 +104,7 @@ module reaction_peripheral #(
     reg       hold_start, hold_clear, hold_mode;
     reg       p_start, p_clear, p_mode;
 
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             cnt_start <= 5'd0; hold_start <= 1'b0; p_start <= 1'b0;
         end else begin
@@ -97,7 +125,7 @@ module reaction_peripheral #(
         end
     end
 
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             cnt_clear <= 5'd0; hold_clear <= 1'b0; p_clear <= 1'b0;
         end else begin
@@ -118,7 +146,7 @@ module reaction_peripheral #(
         end
     end
 
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             cnt_mode <= 5'd0; hold_mode <= 1'b0; p_mode <= 1'b0;
         end else begin
@@ -146,7 +174,7 @@ module reaction_peripheral #(
     reg [1:0] rel_cnt;
     reg       p_stop;
 
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             stop_lock <= 1'b0; rel_cnt <= 2'd0; p_stop <= 1'b0;
         end else begin
@@ -174,34 +202,30 @@ module reaction_peripheral #(
     end
 
     // ------------------------------------------------------------------
-    // Start 已发出、core 还没进 WAIT 的窗口
-    // 窗口内禁止切模式，避免 Start 与模式切换打架；
-    // 但窗口最多持续 SW_HOLD 个时钟，不会永久挂死
+    // Start 已发出、core 尚未进入 WAIT 的保护窗口
     // ------------------------------------------------------------------
     reg [3:0] sw_wait;
-    reg [1:0] mode;     // 当前模式，先声明，后面多处要用
+    reg [1:0] mode;
 
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             sw_wait <= 4'd0;
         end else if (p_start && (mode == M_TEST)) begin
             sw_wait <= SW_HOLD;
         end else if (sw_wait != 4'd0) begin
-            if (test_state == S_WAIT) sw_wait <= 4'd0;  // core 已接收
+            if (test_state == S_WAIT) sw_wait <= 4'd0;
             else                      sw_wait <= sw_wait - 1'b1;
         end
     end
 
-    // 测试正在跑（WAIT / TIMING）或 Start 尚未落地时，禁止切模式
     wire core_in_run    = (test_state == S_WAIT) || (test_state == S_TIME);
     wire start_pending  = (sw_wait != 4'd0);
     wire mode_switch_ok = !core_in_run && !start_pending;
 
     // ------------------------------------------------------------------
     // 模式状态机：TEST -> HISTORY -> MIN -> MAX -> TEST
-    // Clear 优先级高于 Mode，任何时候都回 TEST
     // ------------------------------------------------------------------
-    always @(posedge clk or negedge rst_n) begin
+    always @(posedge clk) begin
         if (!rst_n) begin
             mode <= M_TEST;
         end else if (p_clear) begin
@@ -217,13 +241,134 @@ module reaction_peripheral #(
     end
 
     // ------------------------------------------------------------------
-    // 事件输出：只有 TEST 模式才向 core 发 Start / Stop，查询模式不发
+    // 历史成绩环形缓冲：hist[] 存放成绩，head 指向最新一条
+    // 索引 0 = 最新，写满 10 条后覆盖最旧
     // ------------------------------------------------------------------
-    assign start_pulse = p_start  && (mode == M_TEST);
-    assign stop_pulse  = p_stop   && (mode == M_TEST);
-    assign clear_pulse = p_clear;
+    reg [9:0] hist [0:9];
+    reg [3:0] head;
+    reg [3:0] count;
 
-    // 显示暂时固定为 000，第 4 步替换为真正的译码
-    assign display_segments = {7'b1111110, 7'b1111110, 7'b1111110};
+    // 最值统计（全局复位以来所有有效成绩）
+    reg [9:0] vmin, vmax;
+    reg       have;
+
+    integer i;
+
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            head  <= 4'd0;
+            count <= 4'd0;
+            vmin  <= 10'd0;
+            vmax  <= 10'd0;
+            have  <= 1'b0;
+            for (i = 0; i < 10; i = i + 1)
+                hist[i] <= 10'd0;
+        end else if (save_pulse) begin
+            // ---- 存历史 ----
+            if (count == 4'd0) begin
+                hist[0] <= reaction_time;
+                head    <= 4'd0;
+                count   <= 4'd1;
+            end else begin
+                head <= (head == 4'd9) ? 4'd0 : (head + 1'b1);
+                hist[(head == 4'd9) ? 4'd0 : (head + 1'b1)] <= reaction_time;
+                if (count != 4'd10)
+                    count <= count + 1'b1;
+            end
+            // ---- 更新最值 ----
+            if (!have) begin
+                vmin <= reaction_time;
+                vmax <= reaction_time;
+                have <= 1'b1;
+            end else begin
+                if (reaction_time < vmin) vmin <= reaction_time;
+                if (reaction_time > vmax) vmax <= reaction_time;
+            end
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // 历史浏览索引：只在 HISTORY 模式下有效，0 = 最新
+    // ------------------------------------------------------------------
+    reg [3:0] view_idx;
+
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            view_idx <= 4'd0;
+        end else if (mode != M_HIST) begin
+            view_idx <= 4'd0;                    // 进入/离开 HISTORY 都回到最新
+        end else if (p_start) begin
+            if (view_idx != 4'd0)                // Start 看较新，到顶饱和
+                view_idx <= view_idx - 1'b1;
+        end else if (p_stop) begin
+            if ((view_idx + 1'b1) < count)       // Stop 看较旧，到底饱和
+                view_idx <= view_idx + 1'b1;
+        end
+    end
+
+    wire [4:0] view_addr5 = {1'b0, head} + 5'd10 - {1'b0, view_idx};
+    wire [3:0] view_sel   = (head >= view_idx) ? (head - view_idx) : view_addr5[3:0];
+
+    wire [9:0] view_val = hist[view_sel];
+    wire       view_ok  = (view_idx < count);
+
+    // ------------------------------------------------------------------
+    // 选择要送到数码管上的数值
+    // ------------------------------------------------------------------
+    reg [9:0] show_val;
+    reg       show_blank, show_dash, show_err;
+
+    always @(*) begin
+        show_val   = 10'd0;
+        show_blank = 1'b0;
+        show_dash  = 1'b0;
+        show_err   = 1'b0;
+        case (mode)
+            M_HIST: begin
+                if (view_ok) show_val = view_val;
+                else         show_dash = 1'b1;
+            end
+            M_MIN: begin
+                if (have) show_val = vmin;
+                else      show_dash = 1'b1;
+            end
+            M_MAX: begin
+                if (have) show_val = vmax;
+                else      show_dash = 1'b1;
+            end
+            default: begin
+                case (test_state)
+                    S_WAIT: show_blank = 1'b1;          // 等待期间全灭
+                    S_FOUL: show_err   = 1'b1;          // 犯规显示 Err
+                    default: show_val  = reaction_time; // IDLE/计时/成绩/超时
+                endcase
+            end
+        endcase
+    end
+
+    wire [3:0] d100 = show_val / 10'd100;
+    wire [3:0] d10  = (show_val % 10'd100) / 10'd10;
+    wire [3:0] d1   = show_val % 10'd10;
+
+    reg [20:0] disp;
+
+    always @(*) begin
+        if (show_blank)
+            disp = {SEG_BLANK, SEG_BLANK, SEG_BLANK};
+        else if (show_err)
+            disp = {SEG_E, SEG_R, SEG_R};
+        else if (show_dash)
+            disp = {SEG_DASH, SEG_DASH, SEG_DASH};
+        else
+            disp = {seg7(d100), seg7(d10), seg7(d1)};
+    end
+
+    // ------------------------------------------------------------------
+    // 输出
+    // ------------------------------------------------------------------
+    assign start_pulse      = p_start && (mode == M_TEST);
+    assign stop_pulse       = p_stop  && (mode == M_TEST);
+    assign clear_pulse      = p_clear;
+    assign display_segments = disp;
 
 endmodule
