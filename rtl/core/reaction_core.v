@@ -51,7 +51,13 @@ module reaction_core #(
                 IDLE: begin
                     if (start_pulse && !stop_pulse) begin
                         test_state <= WAIT;
-                        wait_ms <= ((random_state % 16'd6) + 16'd1) * 16'd1000;
+                        // 将非零 LFSR 空间近似等分成六段，避免取余后串联乘法。
+                        if (random_state <= 16'd10922) wait_ms <= 13'd1000;
+                        else if (random_state <= 16'd21845) wait_ms <= 13'd2000;
+                        else if (random_state <= 16'd32767) wait_ms <= 13'd3000;
+                        else if (random_state <= 16'd43690) wait_ms <= 13'd4000;
+                        else if (random_state <= 16'd54612) wait_ms <= 13'd5000;
+                        else wait_ms <= 13'd6000;
                     end
                 end
                 WAIT: begin

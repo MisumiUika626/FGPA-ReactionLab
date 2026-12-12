@@ -331,9 +331,14 @@ module reaction_peripheral #(
         endcase
     end
 
-    wire [3:0] d100 = show_val / 10'd100;
-    wire [3:0] d10  = (show_val % 10'd100) / 10'd10;
-    wire [3:0] d1   = show_val % 10'd10;
+    // 0..999 内，乘 205 后右移 11 位等价于整除 10；
+    // 乘 41 后右移 12 位等价于整除 100。两路并行，避免级联除法。
+    wire [17:0] product10 = show_val * 8'd205;
+    wire [15:0] product100 = show_val * 6'd41;
+    wire [3:0] d100 = product100[15:12];
+    // 已知余数在 0..9，模 16 的低四位足以还原每一位。
+    wire [3:0] d10 = product10[14:11] - d100 * 4'd10;
+    wire [3:0] d1 = show_val[3:0] - product10[14:11] * 4'd10;
 
     reg [20:0] disp;
 
