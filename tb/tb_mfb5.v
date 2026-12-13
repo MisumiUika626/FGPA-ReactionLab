@@ -5,7 +5,7 @@ module tb_mfb5;
     wire [6:0] seg;
     wire [7:0] digits;
     wire left_led, right_led, light, audio;
-    mfb5_top #(.CLK_FREQ(10000)) dut(clk,reset,dual,start,clear,mode,l,r,
+    reaction_timer_top #(.CLK_FREQ(10000)) dut(clk,reset,dual,start,clear,mode,l,r,
         seg,digits,left_led,right_led,light,audio);
     task check;
         input ok;
@@ -49,19 +49,20 @@ module tb_mfb5;
         check(dut.left_frame[20:0]=={3{7'd1}} && seen==255,"empty average and scan");
         go;
         cycles(1830); r=1; cycles(25);
-        check(dut.avg_valid && dut.avg==183 && dut.right_frame[27:21]==7'b1110111,"single A");
+        check(dut.avg_valid && dut.game.avg==183 && dut.right_frame[27:21]==7'b1110111,"single A");
         check(dut.audio.tune==3 && light===1'bz && edges>0,"finish tone");
-        check(dut.grade(149)==7'b1011011 && dut.grade(150)==7'b1110111 &&
-              dut.grade(199)==7'b1110111 && dut.grade(200)==7'b0011111 &&
-              dut.grade(249)==7'b0011111 && dut.grade(250)==7'b1001110 &&
-              dut.grade(299)==7'b1001110 && dut.grade(300)==7'b0111101,"grade limits");
+        check(dut.display_ctrl.grade(0)==7'b1011011 && dut.display_ctrl.grade(165)==7'b1011011 && dut.display_ctrl.grade(998)==7'b0111101,"grade endpoints and 165 ms");
+        check(dut.display_ctrl.grade(169)==7'b1011011 && dut.display_ctrl.grade(170)==7'b1110111 &&
+              dut.display_ctrl.grade(199)==7'b1110111 && dut.display_ctrl.grade(200)==7'b0011111 &&
+              dut.display_ctrl.grade(229)==7'b0011111 && dut.display_ctrl.grade(230)==7'b1001110 &&
+              dut.display_ctrl.grade(269)==7'b1001110 && dut.display_ctrl.grade(270)==7'b0111101,"grade limits");
         mode=1; cycles(240); mode=0; cycles(40);
-        check(dut.right_frame[27:21]==0 && dut.right_ui.mode==1,"hide grade in history");
+        check(dut.right_frame[27:21]==0 && dut.game.right_ui.mode==1,"hide grade in history");
         dual=1; go;
         dual=0; cycles(1500); l=1; cycles(500); r=1; cycles(10);
         check(dut.time_l==150 && dut.time_r==200 && dut.dual,"locked times and mode");
         check(left_led===0 && right_led===1 && dut.audio.tune==4,"left wins");
-        check(dut.avg==183 && dut.right_ui.count==1,"history isolation");
+        check(dut.game.avg==183 && dut.game.right_ui.count==1,"history isolation");
         dual=1; go; r=1; cycles(50); l=1; cycles(10);
         check(left_led===1 && right_led===0,"right wins");
         go; l=1; r=1; cycles(10);
@@ -79,9 +80,9 @@ module tb_mfb5;
         check(dut.time_r==999 && left_led===1 && right_led===1,"double timeout");
         dual=0; prepare; clear=1; cycles(230); clear=0; cycles(40);
         mode=1; cycles(240); mode=0;
-        check(dut.right_ui.view_val==183 && dut.right_ui.count==1 && dut.avg==183,"return history");
+        check(dut.game.right_ui.view_val==183 && dut.game.right_ui.count==1 && dut.game.avg==183,"return history");
         reset=1; cycles(10);
-        check(!dut.avg_valid && dut.right_ui.count==0 && !audio,"reset clears");
+        check(!dut.avg_valid && dut.game.right_ui.count==0 && !audio,"reset clears");
         $display("PASS tb_mfb5");
         $finish;
     end
