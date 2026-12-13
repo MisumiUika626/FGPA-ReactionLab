@@ -1,6 +1,6 @@
 # MFB-5 反应计时器上板指南
 
-工程为 [mfb5.qpf](../quartus/mfb5.qpf)，器件 EP4CE6E22C8，顶层 mfb5_top。使用核心板 PIN_90 的独立 50 MHz 时钟，无需设置 CLKSET。引脚依据《MFB-5 实验器使用说明书 EP4CE6E22C8》第 3～5 页，见 [引脚配置](../quartus/mfb5.qsf)。
+工程为 [reaction_timer.qpf](../quartus/reaction_timer.qpf)，器件 EP4CE6E22C8，顶层 reaction_timer_top。使用核心板 PIN_90 的独立 50 MHz 时钟，无需设置 CLKSET。引脚依据《MFB-5 实验器使用说明书 EP4CE6E22C8》第 3～5 页，见 [引脚配置](../quartus/reaction_timer.qsf)。
 
 ## 操作
 
@@ -10,7 +10,7 @@
 
 ## 单人
 
-- 使用 Key0 停止。等待时全灭，计时时右边实时显示毫秒。结算示例为左边 A183、右边 b226，表示最近最多十条有效记录平均 183 ms，本轮 226 ms，等级 b。S 近似数字 5。无记录左边 A---。抢跑显示 Err，超时显示 999，两者都不保存。
+- 使用 Key0 停止。等待时全灭，计时时右边实时显示毫秒。结算示例为左边 A183、右边 b226，表示最近最多十条有效记录平均 183 ms，本轮 226 ms，等级 b。单人和双人有效成绩均按毫秒评级，0～169 为 S（近似数字 5），170～199 为 A，200～229 为 b，230～269 为 C，270～998 为 d。左侧平均值前的 A 固定不变。无记录左边 A---。抢跑显示 Err，超时显示 999，两者都不保存。
 - Key6 依次切换测试、历史、全局最小、全局最大、测试。历史中 Key0 看更旧、Key8 看更新。进入查询会收起本轮评级，下一轮再显示。四个模式沿用原顺序，未单独设置模式指示灯，可用 Key7 返回测试。
 - 平均值始终在左侧独立显示，等待和计时期间除外。第 11 次有效成绩替换第 1 次，最小和最大值仍统计复位以来的全部有效成绩。
 
@@ -28,4 +28,4 @@
 .\scripts\test_mfb5.ps1
 ```
 
-在 Quartus 中打开工程并执行 Start Compilation。若 quartus_sh 已在 PATH，也可在 quartus 目录运行 `quartus_sh --flow compile mfb5`。核对时序与引脚后再安排硬件测试。实物验收仍需检查灯灭时的高阻状态、数码管左右顺序及亮度、声音、按键抖动与各规则。
+在 Quartus 中打开工程并执行 Start Compilation。若 quartus_sh 已在 PATH，也可在 quartus 目录运行 `quartus_sh --flow compile reaction_timer`。下载文件为 output_files/reaction_timer.sof。核对时序与引脚后再安排硬件测试。实物验收仍需检查灯灭时的高阻状态、数码管左右顺序及亮度、声音、按键抖动与各规则。

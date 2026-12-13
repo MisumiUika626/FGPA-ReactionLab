@@ -85,7 +85,7 @@ endmodule
 
 ## 7. MFB-5 板级接口
 
-- 新顶层 `mfb5_top` 接收 `clk`、`sw_reset`、`sw_dual`、`key_start/clear/mode/left/right`（均为一位，高有效）。复位经三级同步，玩法经两级同步，在复位或 Clear 时采样。两路 Core 同时复位、同拍开始，等待序列相同。
+- 新顶层 `reaction_timer_top` 接收 `clk`、`sw_reset`、`sw_dual`、`key_start/clear/mode/left/right`（均为一位，高有效）。复位经三级同步，玩法经两级同步，在复位或 Clear 时采样。两路 Core 同时复位、同拍开始，等待序列相同。
 - 右路复用原四模式。单人保存事件为右路 save_pulse 与单人使能的与，送给原外设和 recent_average。独立十项环形缓存每次减旧加新，14 拍逐位除法后 valid 拉高，整数平均值向下取整。全局复位清空，Clear 保留。双人禁用查询和写入。
 - 输出 `segments[6:0]` 为 abcdefg，`digits[7:0]` 对应 SEG7～0。50 MHz 下每位占用 1 ms，切换时先熄灭再换段，整帧 125 Hz。每帧锁存一次，显示存在最多一帧更新延迟，计时以 LED 为准。
 - `stimulus` 亮时输出 1，否则高阻。`led_left/right` 结算时 0 绿、1 红，其他时间高阻。`speaker` 输出方波，静音为 0。详细规则见 [板级指南](mfb5.md)。
