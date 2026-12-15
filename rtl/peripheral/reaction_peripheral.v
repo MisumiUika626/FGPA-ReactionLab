@@ -23,7 +23,18 @@ module reaction_peripheral #(
     localparam integer TICK_DIV = CLK_FREQ / 1000;  // 1 ms 节拍分频系数
     localparam integer DB_MS    = 20;               // 普通按键确认 20 ms
     localparam integer REL_MS   = 2;                // Stop 释放确认 2 ms
-    localparam integer SW_HOLD  = 4;                // Start 发出后的等待窗口（时钟数）
+    localparam integer RELEASE_CLOCKS = REL_MS * TICK_DIV;
+
+    function integer counter_width;
+        input integer limit;
+        begin
+            counter_width = 1;
+            while (limit > 2) begin
+                limit = (limit + 1) / 2;
+                counter_width = counter_width + 1;
+            end
+        end
+    endfunction
 
     // 四模式编码
     localparam [1:0] M_TEST = 2'd0,
@@ -68,12 +79,12 @@ module reaction_peripheral #(
     // ------------------------------------------------------------------
     // 1 ms 节拍
     // ------------------------------------------------------------------
-    reg  [15:0] tick_cnt;
+    reg [counter_width(TICK_DIV)-1:0] tick_cnt;
     wire        tick = (tick_cnt == TICK_DIV - 1);
 
     always @(posedge clk) begin
-        if (!rst_n)      tick_cnt <= 16'd0;
-        else if (tick)   tick_cnt <= 16'd0;
+        if (!rst_n)      tick_cnt <= 0;
+        else if (tick)   tick_cnt <= 0;
         else             tick_cnt <= tick_cnt + 1'b1;
     end
 
@@ -170,57 +181,31 @@ module reaction_peripheral #(
     // ------------------------------------------------------------------
     // Stop：边沿立刻产生脉冲；按下后锁定，松开稳定 2 ms 才重新使能
     // ------------------------------------------------------------------
-    reg       stop_lock;
-    reg [1:0] rel_cnt;
-    reg       p_stop;
+    reg stop_lock;
+    reg [counter_width(RELEASE_CLOCKS)-1:0] rel_cnt;
+    wire p_stop = k_stop && !stop_lock;
 
     always @(posedge clk) begin
         if (!rst_n) begin
-            stop_lock <= 1'b0; rel_cnt <= 2'd0; p_stop <= 1'b0;
-        end else begin
-            p_stop <= 1'b0;
-            if (tick) begin
-                if (!stop_lock) begin
-                    rel_cnt <= 2'd0;
-                    if (k_stop) begin
-                        stop_lock <= 1'b1;
-                        p_stop    <= 1'b1;
-                    end
-                end else begin
-                    if (!k_stop) begin
-                        if (rel_cnt == REL_MS - 1) begin
-                            stop_lock <= 1'b0; rel_cnt <= 2'd0;
-                        end else begin
-                            rel_cnt <= rel_cnt + 1'b1;
-                        end
-                    end else begin
-                        rel_cnt <= 2'd0;
-                    end
-                end
+            stop_lock <= 1'b0;
+            rel_cnt <= 0;
+        end else if (k_stop) begin
+            stop_lock <= 1'b1;
+            rel_cnt <= 0;
+        end else if (stop_lock) begin
+            if (rel_cnt == RELEASE_CLOCKS - 1) begin
+                stop_lock <= 1'b0;
+                rel_cnt <= 0;
+            end else begin
+                rel_cnt <= rel_cnt + 1'b1;
             end
         end
     end
 
-    // ------------------------------------------------------------------
-    // Start 已发出、core 尚未进入 WAIT 的保护窗口
-    // ------------------------------------------------------------------
-    reg [3:0] sw_wait;
     reg [1:0] mode;
-
-    always @(posedge clk) begin
-        if (!rst_n) begin
-            sw_wait <= 4'd0;
-        end else if (p_start && (mode == M_TEST)) begin
-            sw_wait <= SW_HOLD;
-        end else if (sw_wait != 4'd0) begin
-            if (test_state == S_WAIT) sw_wait <= 4'd0;
-            else                      sw_wait <= sw_wait - 1'b1;
-        end
-    end
-
-    wire core_in_run    = (test_state == S_WAIT) || (test_state == S_TIME);
-    wire start_pending  = (sw_wait != 4'd0);
-    wire mode_switch_ok = !core_in_run && !start_pending;
+    wire core_in_run = (test_state == S_WAIT) || (test_state == S_TIME);
+    // Mode 与 Start 同拍时只接收 Mode；Start 被采样后核心立即进入 WAIT。
+    wire mode_event = p_mode && !core_in_run && !p_clear;
 
     // ------------------------------------------------------------------
     // 模式状态机：TEST -> HISTORY -> MIN -> MAX -> TEST
@@ -230,7 +215,7 @@ module reaction_peripheral #(
             mode <= M_TEST;
         end else if (p_clear) begin
             mode <= M_TEST;
-        end else if (p_mode && mode_switch_ok) begin
+        end else if (mode_event) begin
             case (mode)
                 M_TEST: mode <= M_HIST;
                 M_HIST: mode <= M_MIN;
@@ -295,7 +280,7 @@ module reaction_peripheral #(
     always @(posedge clk) begin
         if (!rst_n) begin
             view_idx <= 4'd0;
-        end else if (mode != M_HIST) begin
+        end else if (mode != M_HIST || p_clear || mode_event) begin
             view_idx <= 4'd0;                    // 进入/离开 HISTORY 都回到最新
         end else if (p_start) begin
             if (view_idx != 4'd0)                // Start 看较新，到顶饱和
@@ -346,9 +331,14 @@ module reaction_peripheral #(
         endcase
     end
 
-    wire [3:0] d100 = show_val / 10'd100;
-    wire [3:0] d10  = (show_val % 10'd100) / 10'd10;
-    wire [3:0] d1   = show_val % 10'd10;
+    // 0..999 内，乘 205 后右移 11 位等价于整除 10；
+    // 乘 41 后右移 12 位等价于整除 100。两路并行，避免级联除法。
+    wire [17:0] product10 = show_val * 8'd205;
+    wire [15:0] product100 = show_val * 6'd41;
+    wire [3:0] d100 = product100[15:12];
+    // 已知余数在 0..9，模 16 的低四位足以还原每一位。
+    wire [3:0] d10 = product10[14:11] - d100 * 4'd10;
+    wire [3:0] d1 = show_val[3:0] - product10[14:11] * 4'd10;
 
     reg [20:0] disp;
 
@@ -366,8 +356,9 @@ module reaction_peripheral #(
     // ------------------------------------------------------------------
     // 输出
     // ------------------------------------------------------------------
-    assign start_pulse      = p_start && (mode == M_TEST);
-    assign stop_pulse       = p_stop  && (mode == M_TEST);
+    assign start_pulse      = p_start && (mode == M_TEST) && (test_state == S_IDLE)
+                               && !k_stop && !stop_lock && !p_clear && !mode_event;
+    assign stop_pulse       = p_stop && (mode == M_TEST) && !p_clear && !mode_event;
     assign clear_pulse      = p_clear;
     assign display_segments = disp;
 
