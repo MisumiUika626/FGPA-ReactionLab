@@ -1,6 +1,6 @@
 // reaction_peripheral.v
-// B 负责模块：按键处理、模式切换、历史与统计、显示驱动
-// 当前版本：第 3、4 步——历史记录 + 最值统计 + 段码显示
+// 外设处理模块：负责按键处理、模式切换、历史成绩管理、
+// 最值统计及数码管显示译码。
 
 module reaction_peripheral #(
     parameter CLK_FREQ = 50_000_000

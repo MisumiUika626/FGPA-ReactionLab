@@ -85,18 +85,23 @@ module tb_reaction_peripheral;
     task check(input integer got, input integer expect, input [255:0] name);
         begin
             if (got === expect) $display("  PASS  %0s (act=%0d)", name, got);
-            else $display("  FAIL  %0s (expect=%0d act=%0d)", name, expect, got);
+            else begin
+                $display("  FAIL  %0s (expect=%0d act=%0d)", name, expect, got);
+                $fatal(1, "Check failed!");
+            end
         end
     endtask
 
-    task check_seg(input [20:0] got, input [20:0] expect, input [255:0] name);
-        begin
-            if (got === expect)
-                $display("  PASS  %0s", name);
-            else
-                $display("  FAIL  %0s", name);
+   task check_seg(input [20:0] got, input [20:0] expect, input [255:0] name);
+    begin
+        if (got === expect)
+            $display(" PASS %0s", name);
+        else begin
+            $display(" FAIL %0s", name);
+            $fatal(1, "Segment check failed!");
         end
-    endtask
+    end
+endtask
 
     integer k;
 
